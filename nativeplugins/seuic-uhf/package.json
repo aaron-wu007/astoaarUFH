@@ -1,0 +1,22 @@
+{
+	"name": "seuic-uhf插件",
+	"id": "seuic-uhf",
+	"version": "1.2.5",
+	"description": "示例插件",
+	"_dp_type":"nativeplugin",
+	"_dp_nativeplugin":{
+		"android": {
+			"hooksClass": "",
+			"plugins": [
+				{
+					"type": "module",
+					"name": "seuic-uhf",
+					"class":"com.seuic.astoaar.HelloWorld"	
+						}
+			],
+			"integrateType": "aar",
+			"abis": [],
+			"minSdkVersion" :19
+		}
+	}
+}

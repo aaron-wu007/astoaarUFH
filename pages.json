@@ -1,0 +1,57 @@
+{
+	"pages": [{
+		"path": "pages/index/index",
+		"style": {
+			"navigationBarTitleText": "CATL"
+		}
+	},
+	{
+		"path" : "pages/setting/setting",
+		"style" : 
+		{
+			"navigationBarTitleText" : "CATL"
+		}
+	},
+	{
+		"path" : "pages/writeEPC/writeEPC",
+		"style" : 
+		{
+			"navigationBarTitleText" : ""
+		}
+	}],
+	"globalStyle": {
+		"navigationBarTextStyle": "black",
+		"navigationBarTitleText": "CATL",
+		"navigationBarBackgroundColor": "#F8F8F8",
+		"backgroundColor": "#F8F8F8",
+		"app-plus": {
+			"background": "#efeff4"
+		}
+	},
+	"tabBar": {
+			"color": "#000000",
+			"selectedColor": "#007AFF",
+			"backgroundColor": "#FFFFFF",
+			"list": [
+				{
+					"pagePath": "pages/index/index",
+					"iconPath": "static/home.png",
+					"selectedIconPath": "static/home_selected.png",
+					"text": "首页(Home)"
+				},
+				{
+					"pagePath": "pages/writeEPC/writeEPC",
+					"iconPath": "static/copy.png",
+					"selectedIconPath": "static/copy_seleted.png",
+					"text": "复制(Copy)"
+				},
+				{
+					"pagePath": "pages/setting/setting",
+					"iconPath": "static/setting.png",
+					"selectedIconPath": "static/setting_selected.png",
+					"text": "设置(Setting)"
+				}
+			]
+		}
+
+}
