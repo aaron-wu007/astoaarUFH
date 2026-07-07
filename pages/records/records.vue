@@ -14,26 +14,52 @@
       <view class="search-bar">
         <input v-model="keyword" class="search-input" placeholder="搜索 EPC 或品类名..." @input="doSearch" />
       </view>
-      <scroll-view class="list" scroll-y>
-        <view v-for="item in inventoryList" :key="item.epc" class="inv-item"
+
+      <!-- 品类汇总列表 -->
+      <scroll-view v-if="!selectedCategory" class="list" scroll-y>
+        <view v-for="group in categoryGroups" :key="group.categoryId"
+          class="cat-group-item" @click="openCategory(group)">
+          <view class="cat-group-header">
+            <text class="cat-group-name">{{ group.categoryName || '未分类' }}</text>
+            <text class="cat-group-arrow">▶</text>
+          </view>
+          <view class="cat-group-stats">
+            <text class="stat-in">在库: {{ group.inCount }}</text>
+            <text class="stat-out">已出: {{ group.outCount }}</text>
+            <text class="stat-scrap">作废: {{ group.scrapCount }}</text>
+            <text class="stat-total">合计: {{ group.total }}</text>
+          </view>
+        </view>
+        <view v-if="categoryGroups.length === 0" class="empty-tip">无匹配记录</view>
+      </scroll-view>
+
+      <!-- 品类详情（标签列表） -->
+      <scroll-view v-else class="list" scroll-y>
+        <view class="detail-header">
+          <button class="back-btn" @click="closeCategory">← 返回</button>
+          <text class="detail-title">{{ selectedCategory.categoryName }}</text>
+          <text class="detail-count">在库 {{ selectedCategory.inCount }} / 合计 {{ selectedCategory.total }}</text>
+        </view>
+        <view v-for="item in selectedItems" :key="item.epc" class="inv-item"
           :class="{ 'status-in': item.status === 'in', 'status-out': item.status === 'out', 'status-scrap': item.status === 'scrapped' }">
           <view class="inv-row">
             <text class="inv-epc">{{ item.epc }}</text>
             <text class="inv-status">{{ statusLabel(item.status) }}</text>
           </view>
           <view class="inv-row">
-            <text class="inv-cat">品类: {{ item.categoryName }}</text>
-          </view>
-          <view class="inv-row">
             <text class="inv-time">入库: {{ formatTime(item.inboundTime) }}</text>
-            <text v-if="item.status === 'out'" class="inv-time">出库: {{ formatTime(item.outboundTime) }}</text>
-            <text v-if="item.status === 'scrapped'" class="inv-time">作废: {{ formatTime(item.scrapTime) }}</text>
+          </view>
+          <view v-if="item.status === 'out'" class="inv-row">
+            <text class="inv-time">出库: {{ formatTime(item.outboundTime) }}</text>
+          </view>
+          <view v-if="item.status === 'scrapped'" class="inv-row">
+            <text class="inv-time">作废: {{ formatTime(item.scrapTime) }}</text>
           </view>
           <view v-if="item.status === 'in'" class="inv-actions">
             <button class="scrap-btn" @click="scrapItem(item)">作废</button>
           </view>
         </view>
-        <view v-if="inventoryList.length === 0" class="empty-tip">无匹配记录</view>
+        <view v-if="selectedItems.length === 0" class="empty-tip">该品类下无标签</view>
       </scroll-view>
     </view>
 
@@ -69,6 +95,8 @@
         currentTab: 'inventory',
         keyword: '',
         inventoryList: [],
+        categoryGroups: [],
+        selectedCategory: null,
         recordList: []
       };
     },
@@ -97,6 +125,7 @@
       },
       loadData() {
         if (this.currentTab === 'inventory') {
+          this.selectedCategory = null;
           this.doSearch();
         } else {
           this.recordList = db.getRecords(this.currentTab);
@@ -104,6 +133,35 @@
       },
       doSearch() {
         this.inventoryList = db.searchInventory(this.keyword);
+        this.buildCategoryGroups();
+      },
+      buildCategoryGroups() {
+        // 按品类分组统计
+        const groups = {};
+        this.inventoryList.forEach(item => {
+          const cid = item.categoryId || '_unknown';
+          if (!groups[cid]) {
+            groups[cid] = {
+              categoryId: cid,
+              categoryName: item.categoryName || '未分类',
+              inCount: 0,
+              outCount: 0,
+              scrapCount: 0,
+              total: 0
+            };
+          }
+          groups[cid].total++;
+          if (item.status === 'in') groups[cid].inCount++;
+          else if (item.status === 'out') groups[cid].outCount++;
+          else if (item.status === 'scrapped') groups[cid].scrapCount++;
+        });
+        this.categoryGroups = Object.values(groups);
+      },
+      openCategory(group) {
+        this.selectedCategory = group;
+      },
+      closeCategory() {
+        this.selectedCategory = null;
       },
       scrapItem(item) {
         uni.showModal({
@@ -114,13 +172,27 @@
               const result = db.scrapItem(item.epc);
               if (result.ok) {
                 uni.showToast({ title: '已作废', icon: 'none' });
-                this.doSearch();
+                this.inventoryList = db.searchInventory(this.keyword);
+                this.buildCategoryGroups();
+                // 更新当前选中品类的统计数据
+                if (this.selectedCategory) {
+                  const updated = this.categoryGroups.find(g => g.categoryId === this.selectedCategory.categoryId);
+                  if (updated) this.selectedCategory = updated;
+                }
               } else {
                 uni.showToast({ title: result.reason, icon: 'none' });
               }
             }
           }
         });
+      }
+    },
+    computed: {
+      selectedItems() {
+        if (!this.selectedCategory) return [];
+        return this.inventoryList.filter(item =>
+          (item.categoryId || '_unknown') === this.selectedCategory.categoryId
+        );
       }
     }
   };
@@ -135,6 +207,25 @@
 .search-bar { padding: 16rpx 20rpx; background: #f5f5f5; }
 .search-input { background: #fff; border-radius: 8rpx; padding: 16rpx; font-size: 28rpx; }
 .list { flex: 1; padding: 16rpx; }
+
+/* 品类汇总卡片 */
+.cat-group-item { background: #fff; padding: 24rpx; margin-bottom: 14rpx; border-radius: 12rpx; border-left: 6rpx solid #007AFF; }
+.cat-group-item:active { background: #f0f0f0; }
+.cat-group-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12rpx; }
+.cat-group-name { font-size: 32rpx; color: #333; font-weight: bold; }
+.cat-group-arrow { font-size: 24rpx; color: #999; }
+.cat-group-stats { display: flex; flex-wrap: wrap; gap: 12rpx; }
+.stat-in { font-size: 24rpx; color: #34C759; background: #f0fff0; padding: 4rpx 14rpx; border-radius: 4rpx; }
+.stat-out { font-size: 24rpx; color: #999; background: #f5f5f5; padding: 4rpx 14rpx; border-radius: 4rpx; }
+.stat-scrap { font-size: 24rpx; color: #FF3B30; background: #fff0f0; padding: 4rpx 14rpx; border-radius: 4rpx; }
+.stat-total { font-size: 24rpx; color: #007AFF; background: #E8F0FE; padding: 4rpx 14rpx; border-radius: 4rpx; }
+
+/* 品类详情头部 */
+.detail-header { background: #fff; padding: 16rpx; margin-bottom: 12rpx; border-radius: 10rpx; display: flex; flex-wrap: wrap; align-items: center; }
+.back-btn { font-size: 26rpx; color: #007AFF; background: none; padding: 4rpx 12rpx; border-radius: 6rpx; line-height: 1.5; margin-right: 16rpx; }
+.detail-title { font-size: 30rpx; color: #333; font-weight: bold; flex: 1; }
+.detail-count { font-size: 24rpx; color: #666; width: 100%; margin-top: 8rpx; }
+
 .inv-item { padding: 20rpx; margin-bottom: 12rpx; border-radius: 10rpx; border-left: 6rpx solid; }
 .status-in { background: #f0fff0; border-left-color: #34C759; }
 .status-out { background: #f5f5f5; border-left-color: #999; }
