@@ -1,57 +1,68 @@
 {
-	"pages": [{
-		"path": "pages/index/index",
-		"style": {
-			"navigationBarTitleText": "CATL"
-		}
-	},
-	{
-		"path" : "pages/setting/setting",
-		"style" : 
-		{
-			"navigationBarTitleText" : "CATL"
-		}
-	},
-	{
-		"path" : "pages/writeEPC/writeEPC",
-		"style" : 
-		{
-			"navigationBarTitleText" : ""
-		}
-	}],
-	"globalStyle": {
-		"navigationBarTextStyle": "black",
-		"navigationBarTitleText": "CATL",
-		"navigationBarBackgroundColor": "#F8F8F8",
-		"backgroundColor": "#F8F8F8",
-		"app-plus": {
-			"background": "#efeff4"
-		}
-	},
-	"tabBar": {
-			"color": "#000000",
-			"selectedColor": "#007AFF",
-			"backgroundColor": "#FFFFFF",
-			"list": [
-				{
-					"pagePath": "pages/index/index",
-					"iconPath": "static/home.png",
-					"selectedIconPath": "static/home_selected.png",
-					"text": "首页(Home)"
-				},
-				{
-					"pagePath": "pages/writeEPC/writeEPC",
-					"iconPath": "static/copy.png",
-					"selectedIconPath": "static/copy_seleted.png",
-					"text": "复制(Copy)"
-				},
-				{
-					"pagePath": "pages/setting/setting",
-					"iconPath": "static/setting.png",
-					"selectedIconPath": "static/setting_selected.png",
-					"text": "设置(Setting)"
-				}
-			]
-		}
-
+  "pages": [
+    {
+      "path": "pages/inbound/inbound",
+      "style": { "navigationBarTitleText": "入库" }
+    },
+    {
+      "path": "pages/outbound/outbound",
+      "style": { "navigationBarTitleText": "出库" }
+    },
+    {
+      "path": "pages/stocktaking/stocktaking",
+      "style": { "navigationBarTitleText": "盘点" }
+    },
+    {
+      "path": "pages/records/records",
+      "style": { "navigationBarTitleText": "记录" }
+    },
+    {
+      "path": "pages/setting/setting",
+      "style": { "navigationBarTitleText": "设置" }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "UHF库存管理",
+    "navigationBarBackgroundColor": "#F8F8F8",
+    "backgroundColor": "#F8F8F8",
+    "app-plus": { "background": "#efeff4" }
+  },
+  "tabBar": {
+    "color": "#999999",
+    "selectedColor": "#007AFF",
+    "backgroundColor": "#FFFFFF",
+    "list": [
+      {
+        "pagePath": "pages/inbound/inbound",
+        "iconPath": "static/tab_inbound.png",
+        "selectedIconPath": "static/tab_inbound_active.png",
+        "text": "入库"
+      },
+      {
+        "pagePath": "pages/outbound/outbound",
+        "iconPath": "static/tab_outbound.png",
+        "selectedIconPath": "static/tab_outbound_active.png",
+        "text": "出库"
+      },
+      {
+        "pagePath": "pages/stocktaking/stocktaking",
+        "iconPath": "static/tab_stocktaking.png",
+        "selectedIconPath": "static/tab_stocktaking_active.png",
+        "text": "盘点"
+      },
+      {
+        "pagePath": "pages/records/records",
+        "iconPath": "static/tab_records.png",
+        "selectedIconPath": "static/tab_records_active.png",
+        "text": "记录"
+      },
+      {
+        "pagePath": "pages/setting/setting",
+        "iconPath": "static/tab_setting.png",
+        "selectedIconPath": "static/tab_setting_active.png",
+        "text": "设置"
+      }
+    ]
+  }
 }
