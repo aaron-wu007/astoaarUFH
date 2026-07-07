@@ -12,8 +12,8 @@
     <!-- 盘点结果摘要 -->
     <view class="result-bar" v-if="report && !selectedGroup">
       <view class="result-row match"><text>✓ 匹配: {{ report.totalMatch }} 个</text></view>
-      <view class="result-row loss"><text>✗ 盘亏: {{ report.totalLoss }} 个</text></view>
-      <view class="result-row surplus"><text>＋ 盘盈: {{ report.totalSurplus }} 个</text></view>
+      <view class="result-row loss"><text>✗ 未扫到: {{ report.totalLoss }} 个</text></view>
+      <view class="result-row surplus"><text>＋ 多出来: {{ report.totalSurplus }} 个</text></view>
     </view>
 
     <!-- 品类汇总列表 / 扫描进度 -->
@@ -35,16 +35,16 @@
           </view>
           <view v-if="!isRunning" class="cat-group-stats">
             <text class="stat-match">✓ 匹配 {{ group.matchCount }}</text>
-            <text v-if="group.lossCount > 0" class="stat-loss">✗ 盘亏 {{ group.lossCount }}</text>
+            <text v-if="group.lossCount > 0" class="stat-loss">✗ 未扫到 {{ group.lossCount }}</text>
           </view>
         </view>
       </view>
 
-      <!-- 盘盈分组（单独显示） -->
+      <!-- 多出来的标签（单独显示） -->
       <view v-if="report && report.surplusItems.length > 0 && !isRunning" class="cat-group-item surplus-group"
         @click="openSurplusGroup">
         <view class="cat-group-header">
-          <text class="cat-group-name">未入库标签（盘盈）</text>
+          <text class="cat-group-name">多出来的标签</text>
           <text class="cat-group-arrow">▶</text>
         </view>
         <view class="cat-group-stats">
@@ -62,7 +62,7 @@
       <view class="detail-header">
         <button class="back-btn" @click="closeGroup">← 返回</button>
         <text class="detail-title">{{ selectedGroup.categoryName }}</text>
-        <text class="detail-count">匹配 {{ selectedGroup.matchCount }} / 盘亏 {{ selectedGroup.lossCount }}</text>
+        <text class="detail-count">已扫到 {{ selectedGroup.matchCount }} / 未扫到 {{ selectedGroup.lossCount }}</text>
       </view>
 
       <!-- 匹配的标签 -->
@@ -73,7 +73,7 @@
         </view>
       </view>
 
-      <!-- 盘亏的标签 -->
+      <!-- 未扫到的标签 -->
       <view v-if="selectedGroup.lossItems.length > 0" class="detail-block">
         <view class="block-title loss-title">✗ 未扫到 ({{ selectedGroup.lossItems.length }})</view>
         <view v-for="epc in selectedGroup.lossItems" :key="epc" class="block-item loss-item">
@@ -81,9 +81,9 @@
         </view>
       </view>
 
-      <!-- 盘盈分组详情 -->
+      <!-- 多出来的标签详情 -->
       <view v-if="selectedGroup.isSurplus && selectedGroup.surplusItems" class="detail-block">
-        <view class="block-title surplus-title">＋ 盘盈标签（系统无记录）</view>
+        <view class="block-title surplus-title">＋ 多出来的标签（系统无记录）</view>
         <view v-for="epc in selectedGroup.surplusItems" :key="epc" class="block-item surplus-item">
           {{ epc }}
         </view>
@@ -233,7 +233,7 @@
             return g;
           });
 
-          // 盘盈：扫到但不在任何预期中的
+          // 多出来：扫到但不在任何预期中的
           const surplusItems = [];
           that.scannedSet.forEach(epc => {
             const found = that.expectedItems.find(i => i.epc === epc);
@@ -250,7 +250,7 @@
           };
 
           uni.showToast({
-            title: '盘点完成: 匹配' + totalMatch + ' 盘亏' + totalLoss + ' 盘盈' + surplusItems.length,
+            title: '盘点完成: 已扫到' + totalMatch + ' 未扫到' + totalLoss + ' 多出来' + surplusItems.length,
             icon: 'none',
             duration: 2500
           });
@@ -262,7 +262,7 @@
       openSurplusGroup() {
         this.selectedGroup = {
           categoryId: '_surplus',
-          categoryName: '未入库标签（盘盈）',
+          categoryName: '多出来的标签',
           isSurplus: true,
           surplusItems: this.report.surplusItems,
           matchCount: 0,
