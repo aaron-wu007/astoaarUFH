@@ -62,13 +62,12 @@
 
 | | | |
 |:---:|:---:|:---:|
-| 首页 / Home | 入库 / Inbound | 设置 / Settings |
-| ![首页](image/首页.jpg) | ![复制](image/复制.jpg) | ![设置](image/设置.jpg) |
+| PDA 设备 / Device | 入库 / Inbound | 出库 / Outbound |
+| ![PDA设备](image/PDA设备.jpg) | ![入库](image/入库.jpg) | ![出库](image/出库.jpg) |
+| 库存查询 / Inventory | 盘点 / Stocktaking | 设置 / Settings |
+| ![库存查询](image/库存查询.jpg) | ![盘点](image/盘点.jpg) | ![设置](image/设置.jpg) |
 
 </div>
-
-> 💡 更多截图请查看 [image](./image/) 目录。  
-> 💡 More screenshots available in the [image](./image/) directory.
 
 ---
 
