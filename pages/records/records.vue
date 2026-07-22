@@ -65,7 +65,15 @@
 
     <!-- 记录查询 Tab -->
     <view v-else class="tab-content">
-      <scroll-view class="list" scroll-y>
+      <!-- 日期预设（仅流水 tab） -->
+      <view v-if="currentTab !== 'inventory'" class="date-filter">
+        <view v-for="f in dateFilters" :key="f.key"
+          :class="['date-item', dateFilter === f.key ? 'date-active' : '']"
+          @click="onDateFilterChange(f.key)">
+          {{ f.label }}
+        </view>
+      </view>
+      <scroll-view v-if="currentTab !== 'inventory'" class="list" scroll-y @scrolltolower="loadMoreRecords">
         <view v-for="rec in recordList" :key="rec.id" class="rec-item">
           <view class="rec-header">
             <text :class="'rec-type rec-type-' + rec.type">{{ typeLabel(rec.type) }}</text>
@@ -73,6 +81,9 @@
           </view>
           <text class="rec-epc">EPC: {{ rec.epc }}</text>
           <text class="rec-cat">→ {{ rec.categoryName }}</text>
+        </view>
+        <view v-if="currentTab !== 'inventory' && recordList.length > 0" class="load-more-tip">
+          {{ recordLoading ? '加载中...' : recordHasMore ? '上滑加载更多' : '没有更多了' }}
         </view>
         <view v-if="recordList.length === 0" class="empty-tip">暂无记录</view>
       </scroll-view>
@@ -97,7 +108,18 @@
         inventoryList: [],
         categoryGroups: [],
         selectedCategory: null,
-        recordList: []
+        recordList: [],
+        dateFilter: 'all',       // 'all' | 'today' | '7d' | '30d'
+        recordOffset: 0,
+        recordHasMore: true,
+        recordLoading: false,
+        PAGE_SIZE: 50,
+        dateFilters: [
+          { key: 'all', label: '全部' },
+          { key: 'today', label: '今天' },
+          { key: '7d', label: '近7天' },
+          { key: '30d', label: '近30天' }
+        ]
       };
     },
     onShow() {
@@ -121,18 +143,79 @@
       },
       switchTab(key) {
         this.currentTab = key;
-        this.loadData();
+        this.dateFilter = 'all';
+        if (key === 'inventory') {
+          this.selectedCategory = null;
+          this.doSearch();
+        } else {
+          this.loadRecords();
+        }
       },
-      loadData() {
+      async loadData() {
         if (this.currentTab === 'inventory') {
           this.selectedCategory = null;
           this.doSearch();
         } else {
-          this.recordList = db.getRecords(this.currentTab);
+          this.loadRecords();
         }
       },
-      doSearch() {
-        this.inventoryList = db.searchInventory(this.keyword);
+      getStartTime() {
+        switch (this.dateFilter) {
+          case 'today': {
+            const d = new Date();
+            d.setHours(0, 0, 0, 0);
+            return d.getTime();
+          }
+          case '7d': {
+            const d = new Date();
+            d.setHours(0, 0, 0, 0);
+            return d.getTime() - 6 * 86400000;
+          }
+          case '30d': {
+            const d = new Date();
+            d.setHours(0, 0, 0, 0);
+            return d.getTime() - 29 * 86400000;
+          }
+          default: // 'all'
+            return null;
+        }
+      },
+      async loadRecords() {
+        // 重置并加载第一页
+        this.recordList = [];
+        this.recordOffset = 0;
+        this.recordHasMore = true;
+        this.recordLoading = false;
+        await this.loadMoreRecords();
+      },
+      async loadMoreRecords() {
+        if (this.recordLoading || !this.recordHasMore) return;
+        this.recordLoading = true;
+        try {
+          const rows = await db.getRecordsPage(
+            this.currentTab,
+            this.getStartTime(),
+            this.PAGE_SIZE,
+            this.recordOffset
+          );
+          this.recordList = this.recordList.concat(rows);
+          this.recordOffset += rows.length;
+          if (rows.length < this.PAGE_SIZE) {
+            this.recordHasMore = false;
+          }
+        } catch (e) {
+          console.error('[records] 加载失败', e);
+        } finally {
+          this.recordLoading = false;
+        }
+      },
+      onDateFilterChange(filter) {
+        if (this.dateFilter === filter) return;
+        this.dateFilter = filter;
+        this.loadRecords();
+      },
+      async doSearch() {
+        this.inventoryList = await db.searchInventory(this.keyword);
         this.buildCategoryGroups();
       },
       buildCategoryGroups() {
@@ -163,16 +246,19 @@
       closeCategory() {
         this.selectedCategory = null;
       },
-      scrapItem(item) {
+      async scrapItem(item) {
         uni.showModal({
           title: '确认作废',
           content: '确定作废标签 ' + item.epc + ' 吗？\n\n作废后该标签将永久不可用！',
-          success: (res) => {
+          success: async (res) => {
             if (res.confirm) {
-              const result = db.scrapItem(item.epc);
+              const result = await db.scrapItem(item.epc);
               if (result.ok) {
                 uni.showToast({ title: '已作废', icon: 'none' });
-                this.inventoryList = db.searchInventory(this.keyword);
+                if (this.currentTab !== 'inventory') {
+                  this.loadRecords();
+                }
+                this.inventoryList = await db.searchInventory(this.keyword);
                 this.buildCategoryGroups();
                 // 更新当前选中品类的统计数据
                 if (this.selectedCategory) {
@@ -250,4 +336,8 @@
 .rec-epc { font-size: 26rpx; color: #333; display: block; word-break: break-all; }
 .rec-cat { font-size: 24rpx; color: #666; display: block; }
 .empty-tip { text-align: center; color: #999; padding: 80rpx 0; font-size: 28rpx; }
+.date-filter { display: flex; padding: 16rpx 20rpx; background: #fff; border-bottom: 1px solid #eee; gap: 16rpx; }
+.date-item { font-size: 26rpx; color: #666; padding: 10rpx 24rpx; border-radius: 30rpx; background: #f5f5f5; }
+.date-active { color: #fff; background: #007AFF; font-weight: bold; }
+.load-more-tip { text-align: center; color: #999; padding: 30rpx 0; font-size: 24rpx; }
 </style>

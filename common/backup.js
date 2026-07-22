@@ -141,20 +141,6 @@ function readBackupFile(url) {
   });
 }
 
-function shareBackupFile(absPath) {
-  return new Promise(function (resolve, reject) {
-    try {
-      plus.share.sendWithSystem(
-        { type: 'file', filePaths: [absPath] },
-        function () { resolve(true); },
-        function (e) { reject(e); }
-      );
-    } catch (e) {
-      reject(e);
-    }
-  });
-}
-
 module.exports = {
   BACKUP_DIR_URL: BACKUP_DIR_URL,
   FORMAT: FORMAT,
@@ -165,6 +151,5 @@ module.exports = {
   ensureBackupDir: ensureBackupDir,
   writeBackupFile: writeBackupFile,
   listBackupFiles: listBackupFiles,
-  readBackupFile: readBackupFile,
-  shareBackupFile: shareBackupFile
+  readBackupFile: readBackupFile
 };

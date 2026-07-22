@@ -1,80 +1,317 @@
 // common/db.js
-const { getData, setData, generateId } = require('./storage');
+// SQLite 持久化层 —— 替代 uni.setStorageSync/getStorageSync
+// 数据库文件位于 _doc/uhf.db（App 私有文档目录，不随卸载保留？注意：_doc 目录会保留）
 
-const KEYS = {
-  CATEGORIES: 'uhf_categories',
-  INVENTORY: 'uhf_inventory',
-  RECORDS: 'uhf_records'
-};
+const DB_NAME = 'uhf';
+var backup = require('./backup.js');
+
+// ========== SQLite Promise 封装 ==========
+
+/**
+ * 打开/创建数据库
+ */
+function openDb() {
+  return new Promise((resolve, reject) => {
+    plus.sqlite.openDatabase({
+      name: DB_NAME,
+      path: '_doc/uhf.db',
+      success: function () { resolve(); },
+      fail: function (e) {
+        // code -1402「Same Name Already Open」：数据库已打开，视为成功（防止重复 open 报错）
+        if (e && (e.code === -1402 || (e.message && e.message.indexOf('Same Name Already Open') !== -1))) {
+          resolve();
+        } else {
+          reject(e);
+        }
+      }
+    });
+  });
+}
+
+/**
+ * 执行非查询 SQL（CREATE/INSERT/UPDATE/DELETE）
+ */
+function executeSql(sql, params) {
+  // plus.sqlite.executeSql 不支持参数化，将 params 拼接到 SQL 中
+  var finalSql = params ? bindParams(sql, params) : sql;
+  return new Promise(function (resolve, reject) {
+    plus.sqlite.executeSql({
+      name: DB_NAME,
+      sql: finalSql,
+      success: function () { resolve(); },
+      fail: function (e) { reject(e); }
+    });
+  });
+}
+
+/**
+ * 执行查询 SQL（SELECT），返回行数组
+ */
+function selectSql(sql, params) {
+  var finalSql = params ? bindParams(sql, params) : sql;
+  return new Promise(function (resolve, reject) {
+    plus.sqlite.selectSql({
+      name: DB_NAME,
+      sql: finalSql,
+      success: function (rows) { resolve(rows || []); },
+      fail: function (e) { reject(e); }
+    });
+  });
+}
+
+/**
+ * 简易参数绑定：将 ? 占位符替换为转义后的值
+ */
+function bindParams(sql, params) {
+  var idx = 0;
+  return sql.replace(/\?/g, function () {
+    var val = params[idx++];
+    if (val === null || val === undefined) return 'NULL';
+    if (typeof val === 'number') return String(val);
+    // 字符串：转义单引号并加引号
+    return "'" + String(val).replace(/'/g, "''") + "'";
+  });
+}
+
+// ========== ID 生成 ==========
+
+function generateId(prefix) {
+  return prefix + '_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
+}
+
+// ========== 初始化 & 迁移 ==========
+
+var _initialized = false;
+var _initPromise = null;
+
+/**
+ * 确保数据库已初始化（幂等）
+ */
+function ensureInit() {
+  if (_initialized) return Promise.resolve();
+  if (_initPromise) return _initPromise;
+  _initPromise = initDatabase().then(function () {
+    _initialized = true;
+  }).catch(function (e) {
+    // 初始化失败不要永久缓存被拒绝的 promise，清空以便下次重试
+    _initPromise = null;
+    throw e;
+  });
+  return _initPromise;
+}
+
+/**
+ * 初始化数据库：建表、建索引、迁移旧数据
+ */
+async function initDatabase() {
+  try {
+    await openDb();
+
+    // 建表
+    await executeSql(
+      'CREATE TABLE IF NOT EXISTS categories (' +
+      'id TEXT PRIMARY KEY, ' +
+      'code TEXT NOT NULL, ' +
+      'name TEXT NOT NULL, ' +
+      'notes TEXT DEFAULT \'\', ' +
+      'create_time INTEGER NOT NULL)'
+    );
+
+    await executeSql(
+      'CREATE TABLE IF NOT EXISTS inventory (' +
+      'epc TEXT PRIMARY KEY, ' +
+      'category_id TEXT NOT NULL, ' +
+      'category_name TEXT NOT NULL, ' +
+      'status TEXT NOT NULL DEFAULT \'in\', ' +
+      'inbound_time INTEGER NOT NULL, ' +
+      'outbound_time INTEGER, ' +
+      'scrap_time INTEGER)'
+    );
+
+    await executeSql(
+      'CREATE TABLE IF NOT EXISTS records (' +
+      'id TEXT PRIMARY KEY, ' +
+      'type TEXT NOT NULL, ' +
+      'epc TEXT NOT NULL, ' +
+      'category_id TEXT NOT NULL, ' +
+      'category_name TEXT NOT NULL, ' +
+      'time INTEGER NOT NULL)'
+    );
+
+    // 建索引
+    await executeSql('CREATE INDEX IF NOT EXISTS idx_inventory_status ON inventory(status)');
+    await executeSql('CREATE INDEX IF NOT EXISTS idx_inventory_category ON inventory(category_id)');
+    await executeSql('CREATE INDEX IF NOT EXISTS idx_records_time ON records(time)');
+    await executeSql('CREATE INDEX IF NOT EXISTS idx_records_type ON records(type)');
+
+    // 迁移旧数据（仅当 SQLite 为空时）
+    await migrateOldData();
+
+    console.log('[db] SQLite 初始化成功');
+  } catch (e) {
+    console.error('[db] 初始化失败:', e);
+    throw e;
+  }
+}
+
+/**
+ * 从旧 StorageSync 迁移数据到 SQLite
+ */
+async function migrateOldData() {
+  try {
+    // 检查是否已有数据
+    var rows = await selectSql('SELECT COUNT(*) AS cnt FROM categories');
+    if (rows.length > 0 && rows[0].cnt > 0) {
+      console.log('[db] SQLite 已有数据，跳过迁移');
+      return;
+    }
+
+    // 尝试读取旧数据
+    var oldCategories = readOldData('uhf_categories');
+    var oldInventory = readOldData('uhf_inventory');
+    var oldRecords = readOldData('uhf_records');
+
+    if (oldCategories.length === 0 && oldInventory.length === 0 && oldRecords.length === 0) {
+      console.log('[db] 无旧数据需要迁移');
+      return;
+    }
+
+    console.log('[db] 开始迁移旧数据: 品类' + oldCategories.length + '条, 库存' + oldInventory.length + '条, 记录' + oldRecords.length + '条');
+
+    await executeSql('BEGIN TRANSACTION');
+
+    // 迁移品类
+    for (var i = 0; i < oldCategories.length; i++) {
+      var c = oldCategories[i];
+      await executeSql(
+        'INSERT OR IGNORE INTO categories (id, code, name, notes, create_time) VALUES (?, ?, ?, ?, ?)',
+        [c.id, c.code, c.name, c.notes || '', c.createTime || Date.now()]
+      );
+    }
+
+    // 迁移库存
+    for (var j = 0; j < oldInventory.length; j++) {
+      var inv = oldInventory[j];
+      await executeSql(
+        'INSERT OR IGNORE INTO inventory (epc, category_id, category_name, status, inbound_time, outbound_time, scrap_time) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [inv.epc, inv.categoryId, inv.categoryName, inv.status, inv.inboundTime, inv.outboundTime || null, inv.scrapTime || null]
+      );
+    }
+
+    // 迁移记录
+    for (var k = 0; k < oldRecords.length; k++) {
+      var r = oldRecords[k];
+      await executeSql(
+        'INSERT OR IGNORE INTO records (id, type, epc, category_id, category_name, time) VALUES (?, ?, ?, ?, ?, ?)',
+        [r.id, r.type, r.epc, r.categoryId, r.categoryName, r.time]
+      );
+    }
+
+    await executeSql('COMMIT');
+    console.log('[db] 迁移完成');
+  } catch (e) {
+    console.error('[db] 迁移失败:', e);
+    try { await executeSql('ROLLBACK'); } catch (rb) { /* ignore */ }
+  }
+}
+
+/**
+ * 从 StorageSync 读取旧数据
+ */
+function readOldData(key) {
+  try {
+    var data = uni.getStorageSync(key);
+    return data ? JSON.parse(data) : [];
+  } catch (e) {
+    return [];
+  }
+}
 
 // ========== 品类操作 ==========
 
-function getCategories() {
-  return getData(KEYS.CATEGORIES);
+async function getCategories() {
+  await ensureInit();
+  var rows = await selectSql('SELECT id, code, name, notes, create_time AS createTime FROM categories ORDER BY create_time ASC');
+  return rows;
 }
 
-function getCategoryById(id) {
-  const list = getCategories();
-  return list.find(item => item.id === id) || null;
+async function getCategoryById(id) {
+  await ensureInit();
+  var rows = await selectSql('SELECT id, code, name, notes, create_time AS createTime FROM categories WHERE id = ?', [id]);
+  return rows.length > 0 ? rows[0] : null;
 }
 
-function addCategory(code, name, notes) {
-  const list = getCategories();
-  const item = {
-    id: generateId('c'),
-    code: code,
-    name: name,
-    notes: notes || '',
-    createTime: Date.now()
-  };
-  list.push(item);
-  setData(KEYS.CATEGORIES, list);
-  return item;
+async function addCategory(code, name, notes) {
+  await ensureInit();
+  var id = generateId('c');
+  var now = Date.now();
+  await executeSql(
+    'INSERT INTO categories (id, code, name, notes, create_time) VALUES (?, ?, ?, ?, ?)',
+    [id, code, name, notes || '', now]
+  );
+  return { id: id, code: code, name: name, notes: notes || '', createTime: now };
 }
 
-function updateCategory(id, updates) {
-  const list = getCategories();
-  const index = list.findIndex(item => item.id === id);
-  if (index === -1) return false;
-  if (updates.code !== undefined) list[index].code = updates.code;
-  if (updates.name !== undefined) list[index].name = updates.name;
-  if (updates.notes !== undefined) list[index].notes = updates.notes;
-  setData(KEYS.CATEGORIES, list);
+async function updateCategory(id, updates) {
+  await ensureInit();
+  var existing = await getCategoryById(id);
+  if (!existing) return false;
+
+  var code = updates.code !== undefined ? updates.code : existing.code;
+  var name = updates.name !== undefined ? updates.name : existing.name;
+  var notes = updates.notes !== undefined ? updates.notes : existing.notes;
+
+  await executeSql(
+    'UPDATE categories SET code = ?, name = ?, notes = ? WHERE id = ?',
+    [code, name, notes, id]
+  );
   return true;
 }
 
-function deleteCategory(id) {
+async function deleteCategory(id) {
+  await ensureInit();
   // 检查该品类下是否有在库标签
-  const inv = getData(KEYS.INVENTORY);
-  const hasActive = inv.some(item => item.categoryId === id && item.status === 'in');
-  if (hasActive) return { ok: false, reason: '该品类下还有在库标签，无法删除' };
+  var rows = await selectSql(
+    'SELECT COUNT(*) AS cnt FROM inventory WHERE category_id = ? AND status = \'in\'',
+    [id]
+  );
+  if (rows.length > 0 && rows[0].cnt > 0) {
+    return { ok: false, reason: '该品类下还有在库标签，无法删除' };
+  }
 
-  const list = getCategories();
-  const filtered = list.filter(item => item.id !== id);
-  if (filtered.length === list.length) return { ok: false, reason: '品类不存在' };
-  setData(KEYS.CATEGORIES, filtered);
+  await executeSql('DELETE FROM categories WHERE id = ?', [id]);
   return { ok: true };
 }
 
 // ========== 库存操作 ==========
 
-function getInventory() {
-  return getData(KEYS.INVENTORY);
+async function getInventory() {
+  await ensureInit();
+  var rows = await selectSql(
+    'SELECT epc, category_id AS categoryId, category_name AS categoryName, ' +
+    'status, inbound_time AS inboundTime, outbound_time AS outboundTime, ' +
+    'scrap_time AS scrapTime FROM inventory ORDER BY inbound_time DESC'
+  );
+  return rows;
 }
 
-function getInventoryByEpc(epc) {
-  const list = getInventory();
-  return list.find(item => item.epc === epc) || null;
+async function getInventoryByEpc(epc) {
+  await ensureInit();
+  var rows = await selectSql(
+    'SELECT epc, category_id AS categoryId, category_name AS categoryName, ' +
+    'status, inbound_time AS inboundTime, outbound_time AS outboundTime, ' +
+    'scrap_time AS scrapTime FROM inventory WHERE epc = ?',
+    [epc]
+  );
+  return rows.length > 0 ? rows[0] : null;
 }
 
 /**
  * 检查 EPC 是否可以入库
- * @param {string} epc - 标签 EPC
- * @param {string} categoryId - 目标品类 ID
- * @returns {{ ok: boolean, reason: string, existingItem: object|null }}
  */
-function checkEpcConstraint(epc, categoryId) {
-  const existing = getInventoryByEpc(epc);
+async function checkEpcConstraint(epc, categoryId) {
+  await ensureInit();
+  var existing = await getInventoryByEpc(epc);
 
   if (existing) {
     if (existing.status === 'scrapped') {
@@ -100,182 +337,376 @@ function checkEpcConstraint(epc, categoryId) {
 
 /**
  * 批量入库
- * @param {string[]} epcs - EPC 列表
- * @param {string} categoryId - 品类 ID
- * @returns {{ success: number, failed: number, details: array }}
  */
-function inboundItems(epcs, categoryId) {
-  const category = getCategoryById(categoryId);
+async function inboundItems(epcs, categoryId) {
+  await ensureInit();
+  var category = await getCategoryById(categoryId);
   if (!category) return { success: 0, failed: epcs.length, details: [], error: '品类不存在' };
 
-  const inv = getInventory();
-  let success = 0;
-  let failed = 0;
-  const details = [];
-  const now = Date.now();
+  var now = Date.now();
+  var success = 0;
+  var failed = 0;
+  var details = [];
 
-  epcs.forEach(epc => {
-    const existingIndex = inv.findIndex(item => item.epc === epc);
+  await executeSql('BEGIN TRANSACTION');
 
-    if (existingIndex === -1) {
-      // 新标签
-      inv.push({
-        epc: epc,
-        categoryId: categoryId,
-        categoryName: category.name,
-        status: 'in',
-        inboundTime: now,
-        outboundTime: null,
-        scrapTime: null
-      });
-      success++;
-      details.push({ epc, ok: true });
-      addRecord('inbound', epc, categoryId, category.name);
-    } else {
-      const existing = inv[existingIndex];
-      if (existing.status === 'out' && existing.categoryId === categoryId) {
-        // 已出库的标签再入库
-        inv[existingIndex].status = 'in';
-        inv[existingIndex].inboundTime = now;
-        inv[existingIndex].outboundTime = null;
+  try {
+    for (var i = 0; i < epcs.length; i++) {
+      var epc = epcs[i];
+      var existing = await getInventoryByEpc(epc);
+
+      if (!existing) {
+        // 新标签
+        await executeSql(
+          'INSERT INTO inventory (epc, category_id, category_name, status, inbound_time) VALUES (?, ?, ?, \'in\', ?)',
+          [epc, categoryId, category.name, now]
+        );
         success++;
-        details.push({ epc, ok: true });
-        addRecord('inbound', epc, categoryId, existing.categoryName);
+        details.push({ epc: epc, ok: true });
+        await addRecordInternal('inbound', epc, categoryId, category.name, now);
+      } else if (existing.status === 'out' && existing.categoryId === categoryId) {
+        // 已出库的标签再入库
+        await executeSql(
+          'UPDATE inventory SET status = \'in\', inbound_time = ?, outbound_time = NULL WHERE epc = ?',
+          [now, epc]
+        );
+        success++;
+        details.push({ epc: epc, ok: true });
+        await addRecordInternal('inbound', epc, categoryId, existing.categoryName, now);
       } else if (existing.status === 'scrapped') {
         failed++;
-        details.push({ epc, ok: false, reason: '已作废' });
+        details.push({ epc: epc, ok: false, reason: '已作废' });
       } else if (existing.status === 'in') {
         failed++;
-        details.push({ epc, ok: false, reason: '已在库中' });
+        details.push({ epc: epc, ok: false, reason: '已在库中' });
       } else {
         failed++;
-        details.push({ epc, ok: false, reason: '品类不匹配' });
+        details.push({ epc: epc, ok: false, reason: '品类不匹配' });
       }
     }
-  });
 
-  setData(KEYS.INVENTORY, inv);
-  return { success, failed, details };
+    await executeSql('COMMIT');
+  } catch (e) {
+    try { await executeSql('ROLLBACK'); } catch (rb) { /* ignore */ }
+    console.error('[db] 批量入库失败:', e);
+    return { success: 0, failed: epcs.length, details: [], error: '数据库操作失败' };
+  }
+
+  return { success: success, failed: failed, details: details };
 }
 
 /**
  * 出库单个标签
- * @param {string} epc - 标签 EPC
- * @returns {{ ok: boolean, reason?: string, item?: object }}
  */
-function outboundItem(epc) {
-  const inv = getInventory();
-  const index = inv.findIndex(item => item.epc === epc);
+async function outboundItem(epc) {
+  await ensureInit();
+  var item = await getInventoryByEpc(epc);
 
-  if (index === -1) return { ok: false, reason: '该标签无库存记录' };
-  const item = inv[index];
-
+  if (!item) return { ok: false, reason: '该标签无库存记录' };
   if (item.status === 'scrapped') return { ok: false, reason: '该标签已作废，不可出库' };
   if (item.status === 'out') return { ok: false, reason: '该标签已出库' };
 
-  inv[index].status = 'out';
-  inv[index].outboundTime = Date.now();
-  setData(KEYS.INVENTORY, inv);
+  var now = Date.now();
+  await executeSql(
+    'UPDATE inventory SET status = \'out\', outbound_time = ? WHERE epc = ?',
+    [now, epc]
+  );
 
-  addRecord('outbound', epc, item.categoryId, item.categoryName);
-  return { ok: true, item: inv[index] };
+  await addRecordInternal('outbound', epc, item.categoryId, item.categoryName, now);
+
+  item.status = 'out';
+  item.outboundTime = now;
+  return { ok: true, item: item };
+}
+
+/**
+ * 批量出库
+ * @param {Array<string>} epcs - EPC 数组
+ * @returns {Promise<{success:number, failed:number, details:Array, error?:string}>}
+ */
+async function outboundItems(epcs) {
+  await ensureInit();
+  var now = Date.now();
+  var success = 0;
+  var failed = 0;
+  var details = [];
+
+  await executeSql('BEGIN TRANSACTION');
+
+  try {
+    for (var i = 0; i < epcs.length; i++) {
+      var epc = epcs[i];
+      var item = await getInventoryByEpc(epc);
+
+      if (!item) {
+        failed++;
+        details.push({ epc: epc, ok: false, reason: '无库存记录' });
+      } else if (item.status === 'scrapped') {
+        failed++;
+        details.push({ epc: epc, ok: false, reason: '已作废' });
+      } else if (item.status === 'out') {
+        failed++;
+        details.push({ epc: epc, ok: false, reason: '已出库' });
+      } else if (item.status === 'in') {
+        await executeSql(
+          'UPDATE inventory SET status = \'out\', outbound_time = ? WHERE epc = ?',
+          [now, epc]
+        );
+        await addRecordInternal('outbound', epc, item.categoryId, item.categoryName, now);
+        success++;
+        details.push({ epc: epc, ok: true });
+      } else {
+        failed++;
+        details.push({ epc: epc, ok: false, reason: '状态异常' });
+      }
+    }
+
+    await executeSql('COMMIT');
+  } catch (e) {
+    try { await executeSql('ROLLBACK'); } catch (rb) { /* ignore */ }
+    console.error('[db] 批量出库失败:', e);
+    return { success: 0, failed: epcs.length, details: [], error: '数据库操作失败' };
+  }
+
+  return { success: success, failed: failed, details: details };
 }
 
 /**
  * 作废标签（永久）
- * @param {string} epc - 标签 EPC
- * @returns {{ ok: boolean, reason?: string, item?: object }}
  */
-function scrapItem(epc) {
-  const inv = getInventory();
-  const index = inv.findIndex(item => item.epc === epc);
+async function scrapItem(epc) {
+  await ensureInit();
+  var item = await getInventoryByEpc(epc);
 
-  if (index === -1) return { ok: false, reason: '该标签无库存记录' };
-  if (inv[index].status === 'scrapped') return { ok: false, reason: '该标签已作废' };
+  if (!item) return { ok: false, reason: '该标签无库存记录' };
+  if (item.status === 'scrapped') return { ok: false, reason: '该标签已作废' };
 
-  inv[index].status = 'scrapped';
-  inv[index].scrapTime = Date.now();
-  setData(KEYS.INVENTORY, inv);
+  var now = Date.now();
+  await executeSql(
+    'UPDATE inventory SET status = \'scrapped\', scrap_time = ? WHERE epc = ?',
+    [now, epc]
+  );
 
-  addRecord('scrap', epc, inv[index].categoryId, inv[index].categoryName);
-  return { ok: true, item: inv[index] };
+  await addRecordInternal('scrap', epc, item.categoryId, item.categoryName, now);
+
+  item.status = 'scrapped';
+  item.scrapTime = now;
+  return { ok: true, item: item };
 }
 
 /**
  * 搜索库存（按 EPC 或品类名模糊匹配）
- * @param {string} keyword - 搜索关键词
- * @returns {Array} 匹配的库存项列表
  */
-function searchInventory(keyword) {
-  const inv = getInventory();
-  if (!keyword) return inv.slice().sort((a, b) => b.inboundTime - a.inboundTime);
-  const kw = keyword.toLowerCase();
-  return inv.filter(item =>
-    item.epc.toLowerCase().includes(kw) ||
-    item.categoryName.toLowerCase().includes(kw)
-  ).sort((a, b) => b.inboundTime - a.inboundTime);
+async function searchInventory(keyword) {
+  await ensureInit();
+  var rows;
+  if (!keyword) {
+    rows = await selectSql(
+      'SELECT epc, category_id AS categoryId, category_name AS categoryName, ' +
+      'status, inbound_time AS inboundTime, outbound_time AS outboundTime, ' +
+      'scrap_time AS scrapTime FROM inventory ORDER BY inbound_time DESC'
+    );
+  } else {
+    var kw = '%' + keyword + '%';
+    rows = await selectSql(
+      'SELECT epc, category_id AS categoryId, category_name AS categoryName, ' +
+      'status, inbound_time AS inboundTime, outbound_time AS outboundTime, ' +
+      'scrap_time AS scrapTime FROM inventory ' +
+      'WHERE epc LIKE ? OR category_name LIKE ? ORDER BY inbound_time DESC',
+      [kw, kw]
+    );
+  }
+  return rows;
 }
 
 // ========== 记录操作 ==========
 
-function getRecords(type) {
-  const records = getData(KEYS.RECORDS);
-  if (!type) return records.sort((a, b) => b.time - a.time);
-  return records.filter(r => r.type === type).sort((a, b) => b.time - a.time);
+async function getRecords(type) {
+  await ensureInit();
+  var rows;
+  if (!type) {
+    rows = await selectSql(
+      'SELECT id, type, epc, category_id AS categoryId, category_name AS categoryName, time FROM records ORDER BY time DESC'
+    );
+  } else {
+    rows = await selectSql(
+      'SELECT id, type, epc, category_id AS categoryId, category_name AS categoryName, time FROM records WHERE type = ? ORDER BY time DESC',
+      [type]
+    );
+  }
+  return rows;
 }
 
-function addRecord(type, epc, categoryId, categoryName) {
-  const records = getData(KEYS.RECORDS);
-  records.push({
-    id: generateId('r'),
-    type: type,
-    epc: epc,
-    categoryId: categoryId,
-    categoryName: categoryName,
-    time: Date.now()
-  });
-  setData(KEYS.RECORDS, records);
+/**
+ * 分页查询记录（支持日期筛选）
+ * @param {string} type - 'inbound' | 'outbound' | 'scrap'
+ * @param {number|null} startTime - 起始时间戳(毫秒)，null/0/undefined 表示全部
+ * @param {number} limit - 每页条数
+ * @param {number} offset - 偏移量
+ * @returns {Promise<Array>}
+ */
+async function getRecordsPage(type, startTime, limit, offset) {
+  await ensureInit();
+  if (startTime) {
+    return await selectSql(
+      'SELECT id, type, epc, category_id AS categoryId, category_name AS categoryName, time ' +
+      'FROM records WHERE type = ? AND time >= ? ORDER BY time DESC LIMIT ? OFFSET ?',
+      [type, startTime, limit, offset]
+    );
+  } else {
+    return await selectSql(
+      'SELECT id, type, epc, category_id AS categoryId, category_name AS categoryName, time ' +
+      'FROM records WHERE type = ? ORDER BY time DESC LIMIT ? OFFSET ?',
+      [type, limit, offset]
+    );
+  }
+}
+
+/**
+ * 内部用：在已有事务中追加记录（不复用 ensureInit，不开启新事务）
+ */
+async function addRecordInternal(type, epc, categoryId, categoryName, time) {
+  var id = generateId('r');
+  await executeSql(
+    'INSERT INTO records (id, type, epc, category_id, category_name, time) VALUES (?, ?, ?, ?, ?, ?)',
+    [id, type, epc, categoryId, categoryName, time]
+  );
+}
+
+// ========== 数据导出/导入 ==========
+
+/**
+ * 导出全部数据（品类 + 库存 + 记录）
+ */
+async function exportAllData() {
+  await ensureInit();
+  var categories = await getCategories();
+  var inventory = await getInventory();
+  var records = await getRecords();
+  return { categories: categories, inventory: inventory, records: records };
+}
+
+/**
+ * 导入数据：按主键去重，已存在则跳过（保留本地）
+ * @param {{categories:Array, inventory:Array, records:Array}} data 解析后的备份对象
+ * @returns {{categories:{added,skipped}, inventory:{added,skipped}, records:{added,skipped}}}
+ */
+async function importData(data) {
+  await ensureInit();
+
+  // 1. 收集本地已有主键
+  var catRows = await selectSql('SELECT id FROM categories');
+  var invRows = await selectSql('SELECT epc FROM inventory');
+  var recRows = await selectSql('SELECT id FROM records');
+  var existing = {
+    categoryIds: new Set(catRows.map(function (r) { return r.id; })),
+    epcs: new Set(invRows.map(function (r) { return r.epc; })),
+    recordIds: new Set(recRows.map(function (r) { return r.id; }))
+  };
+
+  // 2. 纯函数计算待插入行 + 新增/跳过计数
+  var plan = backup.computeImportPlan(existing, data);
+
+  // 3. 一个事务内插入
+  await executeSql('BEGIN TRANSACTION');
+  try {
+    var i, c, inv, r;
+    for (i = 0; i < plan.categories.toInsert.length; i++) {
+      c = plan.categories.toInsert[i];
+      await executeSql(
+        'INSERT OR IGNORE INTO categories (id, code, name, notes, create_time) VALUES (?, ?, ?, ?, ?)',
+        [c.id, c.code, c.name, c.notes || '', c.createTime || Date.now()]
+      );
+    }
+    for (i = 0; i < plan.inventory.toInsert.length; i++) {
+      inv = plan.inventory.toInsert[i];
+      await executeSql(
+        'INSERT OR IGNORE INTO inventory (epc, category_id, category_name, status, inbound_time, outbound_time, scrap_time) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [inv.epc, inv.categoryId, inv.categoryName, inv.status, inv.inboundTime, inv.outboundTime || null, inv.scrapTime || null]
+      );
+    }
+    for (i = 0; i < plan.records.toInsert.length; i++) {
+      r = plan.records.toInsert[i];
+      await executeSql(
+        'INSERT OR IGNORE INTO records (id, type, epc, category_id, category_name, time) VALUES (?, ?, ?, ?, ?, ?)',
+        [r.id, r.type, r.epc, r.categoryId, r.categoryName, r.time]
+      );
+    }
+    await executeSql('COMMIT');
+  } catch (e) {
+    try { await executeSql('ROLLBACK'); } catch (rb) { /* ignore */ }
+    console.error('[db] 导入失败:', e);
+    throw e;
+  }
+
+  return {
+    categories: { added: plan.categories.added, skipped: plan.categories.skipped },
+    inventory: { added: plan.inventory.added, skipped: plan.inventory.skipped },
+    records: { added: plan.records.added, skipped: plan.records.skipped }
+  };
 }
 
 // ========== 盘点辅助 ==========
 
 /**
  * 获取所有在库标签的 EPC 集合
- * @returns {Set<string>}
  */
-function getExpectedEpcs() {
-  const inv = getInventory();
-  const epcs = inv.filter(item => item.status === 'in').map(item => item.epc);
-  return new Set(epcs);
+async function getExpectedEpcs() {
+  await ensureInit();
+  var rows = await selectSql('SELECT epc FROM inventory WHERE status = \'in\'');
+  var epcs = new Set();
+  rows.forEach(function (r) { epcs.add(r.epc); });
+  return epcs;
 }
 
 /**
  * 根据 EPC 列表查找库存项
- * @param {string[]} epcs
- * @returns {Array}
  */
-function getInventoryByEpcs(epcs) {
-  const inv = getInventory();
-  const map = {};
-  inv.forEach(item => { map[item.epc] = item; });
-  return epcs.map(epc => map[epc] || { epc, categoryName: '未知', status: 'unknown' });
+async function getInventoryByEpcs(epcs) {
+  await ensureInit();
+  var result = [];
+  for (var i = 0; i < epcs.length; i++) {
+    var item = await getInventoryByEpc(epcs[i]);
+    if (item) {
+      result.push(item);
+    } else {
+      result.push({ epc: epcs[i], categoryName: '未知', status: 'unknown' });
+    }
+  }
+  return result;
 }
 
 module.exports = {
-  getCategories,
-  getCategoryById,
-  addCategory,
-  updateCategory,
-  deleteCategory,
-  getInventory,
-  getInventoryByEpc,
-  checkEpcConstraint,
-  inboundItems,
-  outboundItem,
-  scrapItem,
-  searchInventory,
-  getRecords,
-  addRecord,
-  getExpectedEpcs,
-  getInventoryByEpcs
+  // 初始化（App.vue onLaunch 中调用）
+  initDatabase: initDatabase,
+  ensureInit: ensureInit,
+
+  // 品类
+  getCategories: getCategories,
+  getCategoryById: getCategoryById,
+  addCategory: addCategory,
+  updateCategory: updateCategory,
+  deleteCategory: deleteCategory,
+
+  // 库存
+  getInventory: getInventory,
+  getInventoryByEpc: getInventoryByEpc,
+  checkEpcConstraint: checkEpcConstraint,
+  inboundItems: inboundItems,
+  outboundItem: outboundItem,
+  outboundItems: outboundItems,
+  scrapItem: scrapItem,
+  searchInventory: searchInventory,
+
+  // 记录
+  getRecords: getRecords,
+  getRecordsPage: getRecordsPage,
+
+  // 导出/导入
+  exportAllData: exportAllData,
+  importData: importData,
+
+  // 盘点辅助
+  getExpectedEpcs: getExpectedEpcs,
+  getInventoryByEpcs: getInventoryByEpcs
 };

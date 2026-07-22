@@ -14,7 +14,8 @@
         },
         "nvueStyleCompiler" : "uni-app",
         "modules" : {
-            "Barcode" : {}
+            "Barcode" : {},
+            "SQLite" : {}
         },
         /* 模块配置 */
         "distribute" : {
@@ -79,5 +80,8 @@
         "usingComponents" : true
     },
     "vueVersion" : "2",
-    "locale" : "auto"
+    "locale" : "auto",
+    "uniStatistics" : {
+        "enable" : false
+    }
 }

@@ -66,8 +66,8 @@
       this.loadCategories();
     },
     methods: {
-      loadCategories() {
-        this.categories = db.getCategories();
+      async loadCategories() {
+        this.categories = await db.getCategories();
         this.categoryNames = this.categories.map(c => c.code + ' ' + c.name);
         if (this.categories.length > 0 && this.catIndex === -1) {
           this.catIndex = 0;
@@ -108,12 +108,12 @@
           });
         });
       },
-      handleEpc(epc) {
+      async handleEpc(epc) {
         // 去重
         if (this.scannedEpcs.indexOf(epc) !== -1) return;
 
         // 约束检查
-        const check = db.checkEpcConstraint(epc, this.selectedCatId);
+        const check = await db.checkEpcConstraint(epc, this.selectedCatId);
         if (!check.ok) {
           uni.showToast({ title: check.reason, icon: 'none' });
           return;
@@ -138,7 +138,7 @@
       clearList() {
         this.scannedEpcs = [];
       },
-      confirmInbound() {
+      async confirmInbound() {
         if (this.scannedEpcs.length === 0) return;
         if (this.isScanning) {
           this.stopScan();
@@ -148,9 +148,9 @@
         uni.showModal({
           title: '确认入库',
           content: '确认将 ' + this.scannedEpcs.length + ' 个标签入库到「' + catName + '」？',
-          success: (res) => {
+          success: async (res) => {
             if (res.confirm) {
-              const result = db.inboundItems(that.scannedEpcs, that.selectedCatId);
+              const result = await db.inboundItems(that.scannedEpcs, that.selectedCatId);
               if (result.error) {
                 uni.showToast({ title: result.error, icon: 'none' });
                 return;

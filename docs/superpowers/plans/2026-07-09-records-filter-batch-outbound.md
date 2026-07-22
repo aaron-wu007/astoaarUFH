@@ -20,7 +20,7 @@
 
 ---
 
-### 任务 1: 公共/db.js — 添加 `getRecordsPage` + `outboundItems`
+### Task 1: 公共/db.js — 添加 `getRecordsPage` + `outboundItems`
 
 **文件:**
 - 修改: `common/db.js`（在「记录操作」区域添加两个新函数，将两者加到 `module.exports`）
@@ -149,7 +149,7 @@ git commit -m "feat: add getRecordsPage (paged + date filter) and outboundItems 
 
 ---
 
-### 任务 2: records.vue — 日期筛选 + 触底分页
+### Task 2: records.vue — 日期筛选 + 触底分页
 
 **文件:**
 - 修改: `pages/records/records.vue`（template: 日期预设条仅在流 tab 中；methods: 分页加载逻辑）
@@ -347,7 +347,7 @@ git commit -m "feat: add date preset filters + scroll pagination to record tabs"
 
 ---
 
-### 任务 3: outbound.vue — 批量扫描 + 批量出库
+### Task 3: outbound.vue — 批量扫描 + 批量出库
 
 **文件:**
 - 修改: `pages/outbound/outbound.vue`（template: 扫描列表 + 状态徽章 + 批量确认；methods: 扫描流程重新实现）

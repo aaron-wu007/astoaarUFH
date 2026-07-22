@@ -2,6 +2,13 @@
 	export default {
 		onLaunch: function() {
 			console.log('App Launch')
+			// 初始化 SQLite 数据库（含建表 + 旧数据迁移）；走 ensureInit 保证只初始化一次
+			const db = require('@/common/db');
+			db.ensureInit().then(function () {
+				console.log('App Launch: SQLite 初始化完成');
+			}).catch(function (e) {
+				console.error('App Launch: SQLite 初始化失败', e);
+			});
 		},
 		onShow: function() {
 			

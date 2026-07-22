@@ -33,6 +33,15 @@
       <button @click="setPower" class="set-power-btn">{{ powerBtnText }}</button>
     </view>
 
+    <!-- 数据备份区域 -->
+    <view class="section">
+      <view class="section-title">数据备份</view>
+      <view class="backup-btns">
+        <button class="backup-btn export" @click="doExport">导出备份</button>
+        <button class="backup-btn import" @click="openImportList">导入备份</button>
+      </view>
+    </view>
+
     <!-- 新增/编辑品类弹窗 -->
     <view v-if="dialogVisible" class="dialog-mask" @click="closeDialog">
       <view class="dialog" @click.stop>
@@ -55,12 +64,64 @@
         </view>
       </view>
     </view>
+
+    <!-- 导出结果弹窗 -->
+    <view v-if="exportDialogVisible" class="dialog-mask" @click="exportDialogVisible = false">
+      <view class="dialog" @click.stop>
+        <view class="dialog-title">导出成功</view>
+        <view class="backup-counts">
+          <text>品类：{{ exportResult.counts.categories }} 条</text>
+          <text>库存：{{ exportResult.counts.inventory }} 条</text>
+          <text>记录：{{ exportResult.counts.records }} 条</text>
+        </view>
+        <view class="backup-path-label">文件路径：</view>
+        <view class="backup-path">{{ exportResult.path }}</view>
+        <view class="dialog-btns">
+          <button class="btn-confirm" @click="exportDialogVisible = false">关闭</button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 备份文件列表弹窗 -->
+    <view v-if="backupListVisible" class="dialog-mask" @click="backupListVisible = false">
+      <view class="dialog" @click.stop>
+        <view class="dialog-title">选择备份文件</view>
+        <scroll-view class="backup-file-list" scroll-y>
+          <view v-for="f in backupFiles" :key="f.url" class="backup-file-item" @click="selectBackupFile(f)">
+            <text class="backup-file-name">{{ f.name }}</text>
+            <text class="backup-file-meta">{{ formatBytes(f.size) }} · {{ formatTime(f.mtime) }}</text>
+          </view>
+          <view v-if="backupFiles.length === 0" class="empty-tip">暂无备份文件</view>
+        </scroll-view>
+        <view class="dialog-btns">
+          <button class="btn-cancel" @click="backupListVisible = false">取消</button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 导入确认弹窗 -->
+    <view v-if="importConfirmVisible" class="dialog-mask" @click="importConfirmVisible = false">
+      <view class="dialog" @click.stop>
+        <view class="dialog-title">确认导入</view>
+        <view class="backup-counts">
+          <text>品类：{{ importPreview.counts.categories }} 条</text>
+          <text>库存：{{ importPreview.counts.inventory }} 条</text>
+          <text>记录：{{ importPreview.counts.records }} 条</text>
+        </view>
+        <view class="backup-path-label">已存在的记录会自动跳过</view>
+        <view class="dialog-btns">
+          <button class="btn-cancel" @click="importConfirmVisible = false">取消</button>
+          <button class="btn-confirm" @click="confirmImport">确认导入</button>
+        </view>
+      </view>
+    </view>
   </view>
 </template>
 
 <script>
   const uhf = uni.requireNativePlugin('seuic-uhf');
   const db = require('@/common/db');
+  const backup = require('@/common/backup');
 
   export default {
     data() {
@@ -71,15 +132,23 @@
         dialogVisible: false,
         isEditing: false,
         editingId: '',
-        form: { code: '', name: '', notes: '' }
+        form: { code: '', name: '', notes: '' },
+        // 数据备份
+        exportDialogVisible: false,
+        exportResult: null,        // { path, counts:{categories,inventory,records} }
+        backupListVisible: false,
+        backupFiles: [],           // [{name,url,path,size,mtime}]
+        importConfirmVisible: false,
+        importPreview: null,       // { file, data, counts }
+        importing: false
       };
     },
     onShow() {
       this.loadCategories();
     },
     methods: {
-      loadCategories() {
-        this.categories = db.getCategories();
+      async loadCategories() {
+        this.categories = await db.getCategories();
       },
       showAddDialog() {
         this.isEditing = false;
@@ -101,7 +170,7 @@
       closeDialog() {
         this.dialogVisible = false;
       },
-      handleSave() {
+      async handleSave() {
         if (!this.form.code.trim()) {
           uni.showToast({ title: '请输入编号', icon: 'none' });
           return;
@@ -111,14 +180,14 @@
           return;
         }
         if (this.isEditing) {
-          db.updateCategory(this.editingId, {
+          await db.updateCategory(this.editingId, {
             code: this.form.code.trim(),
             name: this.form.name.trim(),
             notes: this.form.notes.trim()
           });
           uni.showToast({ title: '修改成功', icon: 'none' });
         } else {
-          db.addCategory(this.form.code.trim(), this.form.name.trim(), this.form.notes.trim());
+          await db.addCategory(this.form.code.trim(), this.form.name.trim(), this.form.notes.trim());
           uni.showToast({ title: '新增成功', icon: 'none' });
         }
         this.closeDialog();
@@ -128,9 +197,9 @@
         uni.showModal({
           title: '确认删除',
           content: '确定删除品类「' + cat.name + '」吗？',
-          success: (res) => {
+          success: async (res) => {
             if (res.confirm) {
-              const result = db.deleteCategory(cat.id);
+              const result = await db.deleteCategory(cat.id);
               if (result.ok) {
                 uni.showToast({ title: '已删除', icon: 'none' });
                 this.loadCategories();
@@ -164,6 +233,101 @@
             }
           });
         }, 200);
+      },
+      // ===== 数据备份 =====
+      tsForName(ts) {
+        const d = new Date(ts);
+        const pad = n => n.toString().padStart(2, '0');
+        return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '_' +
+          pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+      },
+      formatBytes(n) {
+        if (!n && n !== 0) return '-';
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        return (n / 1024 / 1024).toFixed(1) + ' MB';
+      },
+      formatTime(ts) {
+        if (!ts) return '-';
+        const d = new Date(ts);
+        const pad = n => n.toString().padStart(2, '0');
+        return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+          ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      },
+      async doExport() {
+        try {
+          uni.showLoading({ title: '导出中...' });
+          const data = await db.exportAllData();
+          const now = Date.now();
+          const json = backup.buildExportJson(data, now);
+          const filename = 'uhf_backup_' + this.tsForName(now) + '.json';
+          const path = await backup.writeBackupFile(filename, json);
+          uni.hideLoading();
+          this.exportResult = {
+            path: path,
+            counts: {
+              categories: data.categories.length,
+              inventory: data.inventory.length,
+              records: data.records.length
+            }
+          };
+          this.exportDialogVisible = true;
+        } catch (e) {
+          uni.hideLoading();
+          uni.showToast({ title: '导出失败', icon: 'none' });
+          console.error('[backup] 导出失败', e);
+        }
+      },
+      async openImportList() {
+        try {
+          this.backupFiles = await backup.listBackupFiles();
+          this.backupListVisible = true;
+        } catch (e) {
+          uni.showToast({ title: '读取备份目录失败', icon: 'none' });
+          console.error('[backup] 列目录失败', e);
+        }
+      },
+      async selectBackupFile(f) {
+        try {
+          const text = await backup.readBackupFile(f.url);
+          const data = backup.parseBackup(text);
+          this.importPreview = {
+            file: f,
+            data: data,
+            counts: {
+              categories: data.categories.length,
+              inventory: data.inventory.length,
+              records: data.records.length
+            }
+          };
+          this.backupListVisible = false;
+          this.importConfirmVisible = true;
+        } catch (e) {
+          uni.showToast({ title: '文件无效或已损坏', icon: 'none' });
+          console.error('[backup] 读取/解析失败', e);
+        }
+      },
+      async confirmImport() {
+        if (this.importing) return;
+        this.importing = true;
+        try {
+          uni.showLoading({ title: '导入中...' });
+          const result = await db.importData(this.importPreview.data);
+          uni.hideLoading();
+          this.importConfirmVisible = false;
+          const msg =
+            '品类 新增' + result.categories.added + ' / 跳过' + result.categories.skipped + '\n' +
+            '库存 新增' + result.inventory.added + ' / 跳过' + result.inventory.skipped + '\n' +
+            '记录 新增' + result.records.added + ' / 跳过' + result.records.skipped;
+          uni.showModal({ title: '导入完成', content: msg, showCancel: false });
+          this.loadCategories();
+        } catch (e) {
+          uni.hideLoading();
+          uni.showToast({ title: '导入失败', icon: 'none' });
+          console.error('[backup] 导入失败', e);
+        } finally {
+          this.importing = false;
+        }
       }
     }
   };
@@ -197,4 +361,17 @@
 .btn-cancel { background: #eee; color: #333; font-size: 28rpx; padding: 16rpx 40rpx; border-radius: 8rpx; line-height: 1.5; }
 .btn-confirm { background: #007AFF; color: #fff; font-size: 28rpx; padding: 16rpx 40rpx; border-radius: 8rpx; line-height: 1.5; }
 #slider-container { margin-bottom: 20rpx; }
+
+.backup-btns { display: flex; gap: 20rpx; }
+.backup-btn { flex: 1; height: 88rpx; line-height: 88rpx; text-align: center; border-radius: 10rpx; color: #fff; font-size: 28rpx; }
+.backup-btn.export { background: #007AFF; }
+.backup-btn.import { background: #34C759; }
+.backup-counts { display: flex; flex-direction: column; gap: 8rpx; margin-bottom: 20rpx; font-size: 28rpx; color: #333; }
+.backup-path-label { font-size: 24rpx; color: #999; margin-bottom: 6rpx; }
+.backup-path { font-size: 24rpx; color: #007AFF; word-break: break-all; background: #f5f5f5; padding: 12rpx; border-radius: 8rpx; margin-bottom: 20rpx; }
+.backup-file-list { max-height: 600rpx; margin-bottom: 20rpx; }
+.backup-file-item { padding: 20rpx; border-bottom: 1px solid #eee; }
+.backup-file-item:active { background: #f0f0f0; }
+.backup-file-name { font-size: 28rpx; color: #333; display: block; word-break: break-all; }
+.backup-file-meta { font-size: 22rpx; color: #999; display: block; margin-top: 6rpx; }
 </style>

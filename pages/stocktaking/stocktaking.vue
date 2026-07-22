@@ -123,10 +123,11 @@
       };
     },
     methods: {
-      startStocktaking() {
+      async startStocktaking() {
         const that = this;
         // 获取所有在库标签的完整信息
-        this.expectedItems = db.getInventory().filter(item => item.status === 'in');
+        const inv = await db.getInventory();
+        this.expectedItems = inv.filter(item => item.status === 'in');
         this.expectedCount = this.expectedItems.length;
         this.scannedSet = new Set();
         this.scannedArray = [];
